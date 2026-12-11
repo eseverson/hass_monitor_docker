@@ -96,7 +96,7 @@ Add the integration once per Docker host, each with its own name.
 | Field | Description |
 | ----- | ----------- |
 | Containers | The containers to monitor. Leave empty to monitor all of them, including containers created later. |
-| Ignore ephemeral containers | When monitoring all containers, skip those Docker marks as ephemeral: started with `--rm`, or with restart policy `no`. Useful for one-off `docker run` containers that would otherwise each leave a device behind. |
+| Ignore ephemeral containers | When monitoring all containers, skip those started with `--rm`, which Docker deletes when they stop. Useful for one-off `docker run` containers that would otherwise each leave a device behind. |
 
 ### Changing the configuration
 

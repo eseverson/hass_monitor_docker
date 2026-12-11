@@ -48,7 +48,7 @@
                 },
                 "data_description": {
                     "containers": "Leave empty to monitor all containers, including ones created later.",
-                    "ignore_ephemeral": "When monitoring all containers, skip those started with --rm or with restart policy \"no\"."
+                    "ignore_ephemeral": "When monitoring all containers, skip those started with --rm."
                 }
             },
             "conditions": {

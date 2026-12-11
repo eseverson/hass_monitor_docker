@@ -51,7 +51,6 @@ from .const import (
     CONTAINER_INFO_IMAGE_HASH,
     CONTAINER_INFO_NETWORK_AVAILABLE,
     CONTAINER_INFO_RESTART_COUNT,
-    CONTAINER_INFO_RESTART_POLICY,
     CONTAINER_INFO_STATE,
     CONTAINER_INFO_STATUS,
     CONTAINER_INFO_UPTIME,
@@ -96,8 +95,10 @@ def should_include_container(cname: str, config: dict, api: "DockerAPI") -> bool
     1. CONF_CONTAINERS_EXCLUDE always wins.
     2. If CONF_CONTAINERS is set, only those names are included (explicit allowlist
        overrides the ephemeral check).
-    3. Otherwise, if CONF_IGNORE_EPHEMERAL is on, exclude containers Docker marks
-       as ephemeral: HostConfig.AutoRemove=true (--rm) or RestartPolicy.Name=no.
+    3. Otherwise, if CONF_IGNORE_EPHEMERAL is on, exclude containers Docker will
+       delete when they stop: HostConfig.AutoRemove=true (--rm). Restart policy
+       "no" is not a signal: it is Docker's default, so every plain `docker run -d`
+       and every container systemd supervises has it.
     """
     if config.get(CONF_CONTAINERS_EXCLUDE) and cname in config[CONF_CONTAINERS_EXCLUDE]:
         return False
@@ -109,8 +110,6 @@ def should_include_container(cname: str, config: dict, api: "DockerAPI") -> bool
         capi = api.get_container(cname)
         info = capi.get_info() if capi else {}
         if info.get(CONTAINER_INFO_AUTOREMOVE):
-            return False
-        if info.get(CONTAINER_INFO_RESTART_POLICY) == "no":
             return False
 
     return True
@@ -1060,9 +1059,6 @@ class DockerContainerAPI:
         self._info[CONTAINER_INFO_IMAGE_HASH] = raw["Image"]
         host_config = raw.get("HostConfig") or {}
         self._info[CONTAINER_INFO_AUTOREMOVE] = bool(host_config.get("AutoRemove"))
-        self._info[CONTAINER_INFO_RESTART_POLICY] = (
-            host_config.get("RestartPolicy") or {}
-        ).get("Name") or "no"
         # Restarts made by the restart policy; a manual `docker restart` does not
         # count, and recreating the container starts it over at 0.
         self._info[CONTAINER_INFO_RESTART_COUNT] = raw.get("RestartCount", 0)
