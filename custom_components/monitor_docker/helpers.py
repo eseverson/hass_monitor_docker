@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import os
+import re
 import ssl
 from datetime import datetime, timezone
 from pathlib import Path
@@ -86,6 +87,22 @@ def BtoKB(value: float) -> float:
 def BtoMB(value: float) -> float:
     """Converts bytes to MBytes."""
     return value / (1024 ** 2)
+
+
+# Names a container holds only while it is being replaced:
+# - Watchtower >= 1.25: NAME-replacement-ID (the new one before it takes over),
+#   NAME-replaced-ID / NAME-replaced-stopped-ID (the old one stepping aside).
+# - Docker Compose recreate: ID_NAME (the old one stepping aside).
+# Monitoring them creates short-lived entities whose long-term statistics are
+# left behind once the container is removed or renamed back.
+_TEMPORARY_NAME = re.compile(
+    r"(-replaced-|-replaced-stopped-|-replacement-)[0-9a-f]{12}$|^[0-9a-f]{12}_"
+)
+
+
+def is_temporary_name(cname: str) -> bool:
+    """Return True for a name an updater gives a container mid-replacement."""
+    return bool(_TEMPORARY_NAME.search(cname))
 
 
 def should_include_container(cname: str, config: dict, api: "DockerAPI") -> bool:
@@ -291,6 +308,11 @@ class DockerAPI:
             # Determine name from Docker API, it contains an array with a slash
             cname: str = container._container["Names"][0][1:]
 
+            # A container caught mid-update; it is picked up by the rename
+            # event once it takes its real name
+            if is_temporary_name(cname):
+                continue
+
             # Add container name to the list
             self._containers[cname] = None
 
@@ -483,6 +505,14 @@ class DockerAPI:
 
                         cname = event["Actor"]["Attributes"]["name"]
 
+                        if is_temporary_name(cname):
+                            _LOGGER.debug(
+                                "[%s] %s: Ignoring create of temporary container",
+                                self._instance,
+                                cname,
+                            )
+                            continue
+
                         # Add container name to containers to be monitored this has to
                         # be a new task, otherwise it will block our event monitoring
                         if cname not in self._event_create:
@@ -507,6 +537,14 @@ class DockerAPI:
                         )
 
                         cname = event["Actor"]["Attributes"]["name"]
+
+                        # Temporary containers were never monitored
+                        if (
+                            is_temporary_name(cname)
+                            and cname not in self._containers
+                            and cname not in self._event_create
+                        ):
+                            continue
 
                         # Remove container name to containers to be monitored this has to
                         # be a new task, otherwise it will block our event monitoring
@@ -533,8 +571,11 @@ class DockerAPI:
                         if self._event_destroy and not taskcreated:
                             await self._container_create_destroy()
                     elif event["Action"] == "rename":
-                        # during a docker-compose up -d <container> the old container can be renamed
-                        # sensors/switch/button should be removed before the new container is monitored
+                        # Updaters rename containers while replacing them, e.g.
+                        # docker-compose (old -> ID_NAME) and watchtower (old ->
+                        # NAME-replaced-ID, then NAME-replacement-ID -> NAME).
+                        # Stop monitoring the old name, then monitor the new one
+                        # unless it is a temporary name.
 
                         # New name
                         cname = event["Actor"]["Attributes"]["name"]
@@ -543,23 +584,18 @@ class DockerAPI:
                         oname = event["Actor"]["Attributes"]["oldName"]
                         oname = oname[1:]
 
-                        if oname in self._containers:
-                            _LOGGER.debug(
-                                "[%s] %s: Event rename container to '%s'",
-                                self._instance,
-                                oname,
-                                cname,
-                            )
+                        _LOGGER.debug(
+                            "[%s] %s: Event rename container to '%s'",
+                            self._instance,
+                            oname,
+                            cname,
+                        )
 
-                            # First remove the newly create container, has a temporary name
-                            if oname in self._event_create:
-                                _LOGGER.warning(
-                                    "[%s] %s: Event rename received, but create wasn't executed yet",
-                                    self._instance,
-                                    oname,
-                                )
-                                del self._event_create[cname]
-                            elif oname not in self._event_destroy:
+                        if oname in self._event_create:
+                            # Not monitored yet, so there is nothing to remove
+                            del self._event_create[oname]
+                        elif oname in self._containers:
+                            if oname not in self._event_destroy:
                                 _LOGGER.debug(
                                     "[%s] %s: Event rename (destroy) container",
                                     self._instance,
@@ -572,39 +608,38 @@ class DockerAPI:
                                     oname,
                                 )
 
-                            # taskcreate is not unavailable, so remove for now
                             if self._event_destroy:
                                 await self._container_create_destroy()
 
-                            # Second re-add the container with the original name
-                            taskcreated = (
-                                True
-                                if self._event_create or self._event_destroy
-                                else False
+                        if is_temporary_name(cname):
+                            continue
+
+                        taskcreated = (
+                            True if self._event_create or self._event_destroy else False
+                        )
+
+                        if cname in self._containers:
+                            _LOGGER.error(
+                                "[%s] %s: Event rename (create) container, but already monitored?",
+                                self._instance,
+                                cname,
                             )
-
-                            if cname not in self._event_create:
-                                _LOGGER.debug(
-                                    "[%s] %s: Event rename (create) container",
-                                    self._instance,
-                                    cname,
-                                )
-                                self._event_create[cname] = 0
-                            else:
-                                _LOGGER.error(
-                                    "[%s] %s: Event rename (create) container, but already in working table?",
-                                    self._instance,
-                                    cname,
-                                )
-
-                            if self._event_create and not taskcreated:
-                                await self._container_create_destroy()
+                        elif cname not in self._event_create:
+                            _LOGGER.debug(
+                                "[%s] %s: Event rename (create) container",
+                                self._instance,
+                                cname,
+                            )
+                            self._event_create[cname] = 0
                         else:
                             _LOGGER.error(
-                                "[%s] %s: Event rename container doesn't exist in list?",
+                                "[%s] %s: Event rename (create) container, but already in working table?",
                                 self._instance,
-                                oname,
+                                cname,
                             )
+
+                        if self._event_create and not taskcreated:
+                            await self._container_create_destroy()
 
         except Exception as err:
             exc_info = True if str(err) == "" else False
