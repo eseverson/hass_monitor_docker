@@ -1599,13 +1599,17 @@ class DockerContainerEntity(Entity):
         """Initialize the base for Container entities."""
         container_info = container.get_info()
         self._host_identifier = (DOMAIN, f"{instance}_{container._config[CONF_URL]}")
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, f"{instance}_container_{cname}")},
-            name=cname,
-            manufacturer="Docker",
-            model="Docker Container",
-            entry_type=DeviceEntryType.SERVICE,
-        )
+        # Kept as plain keywords, so device_info can build a fresh DeviceInfo
+        # with the host link without copying or mutating one: HA 2026.12
+        # deprecates unpacking a DeviceInfo and setting its fields by key.
+        self._device_info_fields: dict[str, Any] = {
+            "identifiers": {(DOMAIN, f"{instance}_container_{cname}")},
+            "name": cname,
+            "manufacturer": "Docker",
+            "model": "Docker Container",
+            "entry_type": DeviceEntryType.SERVICE,
+        }
+        self._attr_device_info = DeviceInfo(**self._device_info_fields)
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -1620,17 +1624,12 @@ class DockerContainerEntity(Entity):
         them were dropped at startup. async_setup_entry registers the host device
         before forwarding the platforms, so the lookup below always resolves.
         """
-        # A fresh copy, so the via_device_id below never lands on the shared
-        # _attr_device_info. Unpacked, because DeviceInfo is a keyword-only
-        # dataclass since HA 2026.11 and rejects a mapping passed positionally;
-        # the TypedDict it replaced takes the same keywords.
-        device_info = DeviceInfo(**(self._attr_device_info or {}))
         config_entry = self.platform.config_entry if self.platform else None
         if self.hass is None or config_entry is None:
-            return device_info
+            return self._attr_device_info
         host = async_get_device_registry(self.hass).async_get_device_by_identifier(
             self._host_identifier, config_entry.entry_id
         )
-        if host is not None:
-            device_info["via_device_id"] = host.id
-        return device_info
+        if host is None:
+            return self._attr_device_info
+        return DeviceInfo(**self._device_info_fields, via_device_id=host.id)
